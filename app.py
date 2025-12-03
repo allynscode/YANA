@@ -7,13 +7,33 @@ import itertools
 import cv2 as cv
 import numpy as np
 import mediapipe as mp
+from openai import OpenAI
 
 from utils.cvfpscalc import CvFpsCalc
 from model.keypoint_classifier.keypoint_classifier import KeyPointClassifier
 
+# OpenAI API configuration
+client = OpenAI(api_key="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")
 
 datasetdir = "model/dataset/dataset 1"
 
+# Add global variables for sentence management
+conversation_history = []
+current_sentence = ""
+last_letter_time = 0
+LETTER_COOLDOWN = 1.0  # seconds between letter additions
+is_ready = False  # New variable to track ready state
+ready_time = 0  # Time when ready state was activated
+
+from transformers import pipeline, AutoModelForCausalLM, AutoTokenizer
+
+# Initialize the local model
+model_name = "gpt2"  # Using GPT-2 as it's smaller and faster
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+model = AutoModelForCausalLM.from_pretrained(model_name)
+
+# Add at the top with other globals
+conversation_history = []
 
 def get_args():
     parser = argparse.ArgumentParser()
@@ -83,6 +103,7 @@ def main():
 
     #  ########################################################################
     mode = 0
+    global current_sentence, last_letter_time, is_ready, ready_time
 
     while True:
         fps = cvFpsCalc.get()
@@ -92,6 +113,37 @@ def main():
         if key == 27:  # ESC
             break
         number, mode = select_mode(key, mode)
+        
+        # Add space with ' ' key
+        if key == 32:  # Space key
+            current_sentence += " "
+            is_ready = False  # Reset ready state after adding space
+        # Clear sentence with 'c' key
+        elif key == ord('c'):
+            current_sentence = ""
+            is_ready = False  # Reset ready state after clearing
+        # Send sentence with 's' key
+        elif key == ord('s'):
+            print("Current sentence:", current_sentence)
+            ai_response = get_ai_response(current_sentence)
+            print("AI Response:", ai_response)
+            # Store the response for display
+            last_ai_response = ai_response
+            current_sentence = ""
+            is_ready = False
+        # Toggle ready state with 'r' key
+        elif key == ord('r'):
+            is_ready = True
+            ready_time = cv.getTickCount() / cv.getTickFrequency()
+            print("Ready to detect next letter!")
+        # Test AI with keyboard input using 't' key
+        elif key == ord('t'):
+            # Get keyboard input
+            keyboard_input = input("Enter your message: ")
+            if keyboard_input.strip():
+                ai_response = get_ai_response(keyboard_input)
+                print("AI Response:", ai_response)
+                last_ai_response = ai_response
 
         # Camera capture #####################################################
         ret, image = cap.read()
@@ -192,9 +244,15 @@ def main():
 
                     # Hand sign classification
                     hand_sign_id = keypoint_classifier(pre_processed_landmark_list)
-
-                    # Finger gesture classification
-                    finger_gesture_id = 0
+                    
+                    # Add letter to sentence if in inference mode, ready state is active, and enough time has passed
+                    current_time = cv.getTickCount() / cv.getTickFrequency()
+                    if mode == 0 and is_ready and current_time - last_letter_time > LETTER_COOLDOWN:
+                        detected_letter = keypoint_classifier_labels[hand_sign_id]
+                        current_sentence += detected_letter
+                        last_letter_time = current_time
+                        is_ready = False  # Reset ready state after adding a letter
+                        print(f"Added letter: {detected_letter}")
 
                     # Drawing part
                     debug_image = draw_bounding_rect(use_brect, debug_image, brect)
@@ -207,6 +265,70 @@ def main():
                     )
 
             debug_image = draw_info(debug_image, fps, mode, number)
+            
+            # Draw current sentence
+            cv.putText(
+                debug_image,
+                "Sentence: " + current_sentence,
+                (10, 150),
+                cv.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (255, 255, 255),
+                1,
+                cv.LINE_AA,
+            )
+            
+            # Draw ready state
+            ready_text = "Ready to detect" if is_ready else "Press 'R' to start detecting"
+            cv.putText(
+                debug_image,
+                ready_text,
+                (10, 180),
+                cv.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (0, 255, 0) if is_ready else (255, 255, 255),
+                1,
+                cv.LINE_AA,
+            )
+            
+            # Draw instructions
+            cv.putText(
+                debug_image,
+                "Space: Add space | C: Clear | S: Send | T: Type | ESC: Exit",
+                (10, 210),
+                cv.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (255, 255, 255),
+                1,
+                cv.LINE_AA,
+            )
+
+            # Draw AI response
+            if 'last_ai_response' in locals():
+                # Split response into multiple lines if too long
+                words = last_ai_response.split()
+                lines = []
+                current_line = []
+                for word in words:
+                    current_line.append(word)
+                    if len(' '.join(current_line)) > 50:  # max chars per line
+                        lines.append(' '.join(current_line[:-1]))
+                        current_line = [word]
+                if current_line:
+                    lines.append(' '.join(current_line))
+                
+                # Draw each line
+                for i, line in enumerate(lines):
+                    cv.putText(
+                        debug_image,
+                        "AI: " + line if i == 0 else "    " + line,
+                        (10, 240 + i*30),  # Position below instructions
+                        cv.FONT_HERSHEY_SIMPLEX,
+                        0.6,
+                        (120, 255, 120),  # Light green color
+                        1,
+                        cv.LINE_AA,
+                    )
 
             # Screen reflection #############################################################
             cv.imshow("Hand Gesture Recognition", debug_image)
@@ -651,6 +773,47 @@ def draw_info(image, fps, mode, number):
                 cv.LINE_AA,
             )
     return image
+
+
+def get_ai_response(text):
+    global conversation_history
+    
+    # Convert input to lowercase and clean
+    text = text.lower().strip()
+    
+    try:
+        # Create the conversation history for context
+        messages = []
+        for i in range(0, len(conversation_history)-1, 2):
+            messages.append({"role": "user", "content": conversation_history[i]})
+            messages.append({"role": "assistant", "content": conversation_history[i+1]})
+        
+        # Add the current message
+        messages.append({"role": "user", "content": text})
+        
+        # Call the OpenAI API
+        response = client.chat.completions.create(
+            model="gpt-3.5-turbo",
+            messages=messages,
+            max_tokens=100,
+            temperature=0.7
+        )
+        
+        # Get the AI's response
+        ai_response = response.choices[0].message.content.strip()
+        
+        # Update conversation history
+        conversation_history.append(text)
+        conversation_history.append(ai_response)
+        
+        # Keep history manageable
+        if len(conversation_history) > 4:
+            conversation_history = conversation_history[-4:]
+        
+        return ai_response
+    except Exception as e:
+        print(f"Error: {str(e)}")
+        return "Hello! How can I help you today?"
 
 
 if __name__ == "__main__":
