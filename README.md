@@ -25,7 +25,7 @@ YANA is an AI-powered American Sign Language (ASL) assistant that combines real-
    - Create an account at https://platform.openai.com/
    - Get your API key from the dashboard
    - Add credits to your account (starts with $5 free credit)
-   - Open `app.py` and replace the spare use API key with your own:
+   - Open `app.py` and replace the '/' API key with your own:
      ```python
      client = OpenAI(api_key="your-api-key-here")
      ```
