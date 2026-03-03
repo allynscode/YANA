@@ -13,7 +13,7 @@ from utils.cvfpscalc import CvFpsCalc
 from model.keypoint_classifier.keypoint_classifier import KeyPointClassifier
 
 # OpenAI API configuration
-client = OpenAI(api_key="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")
+client = OpenAI(api_key="/")
 
 datasetdir = "model/dataset/dataset 1"
 
